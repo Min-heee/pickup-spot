@@ -23,11 +23,14 @@
     --child_zone: #808080;
     --road: #6b6b6b;
     --road-major: #333333;
+    --spot: #191919;      /* 추천 지점: 피할 곳 5색과 겹치지 않게 검정 배지 + 흰 숫자 */
+    --warn-text: #b25e00;
   }
   html, body { margin: 0; height: 100%; font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
   #map { position: absolute; inset: 0; }
   .panel {
-    position: absolute; top: 12px; left: 12px; z-index: 1000; width: 248px;
+    position: absolute; top: 12px; left: 12px; z-index: 1000; width: 300px;
+    max-height: calc(100% - 24px); overflow-y: auto; box-sizing: border-box;
     background: var(--surface); color: var(--text-primary); border-radius: 10px;
     box-shadow: 0 2px 12px rgba(0,0,0,.18); padding: 14px 14px 10px; font-size: 13px;
   }
@@ -41,8 +44,25 @@
   .count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
   hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
   #status { color: var(--text-secondary); font-size: 12px; margin-top: 8px; min-height: 16px; }
-  #status.warn { color: #b25e00; }
-  .leaflet-tooltip { font-size: 12px; line-height: 1.45; }
+  #status.warn { color: var(--warn-text); }
+  .panel h2 { font-size: 14px; margin: 0 0 6px; }
+  .area { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+  .area b { color: var(--text-primary); }
+  .spots { list-style: none; margin: 0; padding: 0; }
+  .spots li { display: grid; grid-template-columns: 24px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); cursor: pointer; }
+  .spots li:first-child { border-top: 0; }
+  .spots .num { width: 22px; height: 22px; border-radius: 50%; background: var(--spot); color: #fff; font-weight: 700;
+                font-size: 12px; display: flex; align-items: center; justify-content: center; }
+  .spots .why { line-height: 1.45; }
+  .spots .w { color: var(--warn-text); font-size: 12px; margin-top: 2px; }
+  .stats, .notice { font-size: 12px; color: var(--text-secondary); margin: 8px 0 0; line-height: 1.45; }
+  .msg { color: var(--warn-text); line-height: 1.45; }
+  .spot-icon { display: flex; align-items: center; justify-content: center; border-radius: 50%;
+               background: var(--spot); color: #fff; font: 700 13px/1 -apple-system, sans-serif;
+               border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.3); box-sizing: border-box; }
+  .meet-icon { border-radius: 50%; background: #fff; border: 4px solid var(--spot); box-sizing: border-box;
+               box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+  .leaflet-tooltip { font-size: 12px; line-height: 1.45; white-space: normal; width: max-content; max-width: 260px; }
   .tt-kind { font-weight: 600; }
 </style>
 </head>
@@ -55,6 +75,9 @@
   <hr>
   <label class="row"><input type="checkbox" id="show-roads" checked><span class="sw road"></span><span>도로 (점선 = 다리·터널 등)</span><span class="count" id="count-roads"></span></label>
   <div id="status">불러오는 중…</div>
+  <hr>
+  <h2>사람이 먼저 기다릴 때 추천</h2>
+  <div id="rec"><p class="sub">지도를 클릭하면 그 자리를 만날 곳으로 보고 추천해요.</p></div>
 </div>
 <script>
 const KINDS = [
@@ -69,7 +92,10 @@ const css = getComputedStyle(document.documentElement);
 const color = k => css.getPropertyValue("--" + k).trim();
 const MIN_ZOOM = 16;
 
-const map = L.map("map", { zoomControl: false }).setView([37.4979, 127.0276], 17);  // 강남역
+// 주소에 ?lat=&lng= 를 붙이면 그 자리에서 시작해요 (기본: 강남역)
+const q = new URLSearchParams(location.search);
+const start = [parseFloat(q.get("lat")) || 37.4979, parseFloat(q.get("lng")) || 127.0276];
+const map = L.map("map", { zoomControl: false }).setView(start, 17);
 L.control.zoom({ position: "topright" }).addTo(map);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -164,6 +190,63 @@ async function refresh() {
 }
 map.on("moveend", refresh);
 refresh();
+
+// ── 추천 ──
+const recLayer = L.layerGroup().addTo(map);
+const recBox = document.getElementById("rec");
+let recSeq = 0;
+
+function spotHtml(s) {
+  const warns = s.warnings.map(w => `<div class="w">⚠ ${esc(w)}</div>`).join("");
+  return `<span class="num">${s.rank}</span><div><div class="why">${esc(s.reason)}</div>${warns}</div>`;
+}
+
+function renderRec(d) {
+  const a = d.area;
+  const missing = a && a.missing.length ? ` (빠진 자료: ${a.missing.map(m => `${esc(m.label)} - ${esc(m.reason)}`).join(", ")})` : "";
+  let html = a ? `<div class="area">${esc(a.sido)} ${esc(a.sigungu)} · 신뢰도 <b>${esc(a.reliability)}</b><br>${esc(a.message)}${missing}</div>` : "";
+  if (d.spots.length) {
+    html += `<ol class="spots">${d.spots.map(s => `<li data-rank="${s.rank}">${spotHtml(s)}</li>`).join("")}</ol>`;
+  } else {
+    html += `<p class="msg">${esc(d.message)}</p>`;
+  }
+  const st = d.stats;
+  const by = st.excluded_by.map(e => `${esc(e.label)} ${e.count}`).join(" · ");
+  html += `<p class="stats">후보 ${st.candidates}곳 중 ${st.excluded}곳을 뺐어요${by ? ` (${by})` : ""}. 남은 곳 중 어린이보호구역 경고 ${st.child_zone_warned}곳.</p>`;
+  html += `<p class="notice">${esc(d.notice)}</p>`;
+  recBox.innerHTML = html;
+}
+
+async function recommendAt(lat, lng) {
+  const my = ++recSeq;
+  recLayer.clearLayers();
+  L.circle([lat, lng], { radius: 200, color: color("spot"), weight: 1.5, dashArray: "2 6", fill: false, interactive: false }).addTo(recLayer);
+  L.marker([lat, lng], { icon: L.divIcon({ className: "meet-icon", iconSize: [16, 16] }), zIndexOffset: 500 })
+    .bindTooltip("만날 곳 (점선 = 200m)").addTo(recLayer);
+  recBox.innerHTML = '<p class="sub">추천을 찾는 중…</p>';
+  try {
+    const r = await fetch(`/api/recommend?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}`);
+    const d = await r.json();
+    if (!r.ok) throw (typeof d.detail === "string" ? d.detail : "범위를 벗어난 위치예요");
+    if (my !== recSeq) return;
+    const markers = {};
+    for (const s of d.spots) {
+      markers[s.rank] = L.marker([s.lat, s.lng], {
+        icon: L.divIcon({ className: "spot-icon", html: String(s.rank), iconSize: [26, 26] }), zIndexOffset: 1000,
+      }).bindTooltip(`<b>${s.rank}번 · 점수 ${s.score}</b><br>${esc(s.reason)}${s.warnings.map(w => `<div class="w">⚠ ${esc(w)}</div>`).join("")}`,
+                     { direction: "top", offset: [0, -12] }).addTo(recLayer);
+    }
+    renderRec(d);
+    recBox.querySelectorAll(".spots li").forEach(li => li.addEventListener("click", () => {
+      const m = markers[li.dataset.rank];
+      map.panTo(m.getLatLng()); m.openTooltip();
+    }));
+  } catch (err) {
+    if (my === recSeq) recBox.innerHTML = `<p class="msg">추천을 불러오지 못했어요: ${esc(err)}</p>`;
+  }
+}
+map.on("click", e => recommendAt(e.latlng.lat, e.latlng.lng));
+recommendAt(start[0], start[1]);
 </script>
 </body>
 </html>

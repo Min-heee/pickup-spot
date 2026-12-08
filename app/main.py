@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from app.coverage import KIND_LABELS, MESSAGES, REQUIRED_KINDS, reliability
 from app.db import connect
 from app.geo import parse_bbox
+from app.recommend import load_candidates, recommend
 from pipeline.clean import INCHEON_OLD_SIGUNGU, normalize_sido, sigungu_key
 
 app = FastAPI(
@@ -80,27 +81,35 @@ def get_coverage(
 
     try:
         with connect() as conn:
-            rows = conn.execute(
-                "select kind, row_count, latest_date from coverage where sido = %s and sigungu = %s",
-                (sido_n, sigungu_n),
-            ).fetchall()
-            loaded_kinds = {r[0] for r in conn.execute("select distinct kind from coverage")}
+            report = _area_report(conn, sido_n, sigungu_n)
     except psycopg.OperationalError as e:
         raise _db_unavailable(e) from e
 
-    if not rows:
+    if report is None:
         if sido_n == "인천광역시" and sigungu_n in INCHEON_OLD_SIGUNGU:
             raise HTTPException(
                 status_code=404,
                 detail=f"인천 {sigungu_n}는 2026-07-01에 {INCHEON_OLD_SIGUNGU[sigungu_n]}(으)로 바뀌었어요",
             )
         raise HTTPException(status_code=404, detail=f"데이터가 하나도 없는 지역이에요: {sido_n} {sigungu_n}")
+    return report
+
+
+def _area_report(conn: psycopg.Connection, sido: str, sigungu: str) -> dict | None:
+    """한 시군구의 신뢰도와 데이터 현황. 데이터가 하나도 없으면 None."""
+    rows = conn.execute(
+        "select kind, row_count, latest_date from coverage where sido = %s and sigungu = %s",
+        (sido, sigungu),
+    ).fetchall()
+    if not rows:
+        return None
+    loaded_kinds = {r[0] for r in conn.execute("select distinct kind from coverage")}
 
     counts = {kind: n for kind, n, _ in rows}
     level, missing = reliability(counts)
     return {
-        "sido": sido_n,
-        "sigungu": sigungu_n,
+        "sido": sido,
+        "sigungu": sigungu,
         "reliability": level,
         "message": MESSAGES[level],
         "missing": [
@@ -144,6 +153,46 @@ def coverage_summary() -> dict:
             )
             for k in kinds
         ],
+    }
+
+
+NOTICE = "앱은 참고용이에요. 현장의 표지판과 노면 표시(황색 실선 등)가 앱보다 우선이에요."
+
+# 좌표가 속한 시군구: 가장 가까운 소화전의 시군구를 써요 (주소가 있는 데이터와 96.6~98.7% 일치, 데이터조사.md 문제 13)
+AREA_OF_POINT_SQL = """
+select sido, sigungu from hazard_points
+where kind = 'hydrant'
+order by geom <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography
+limit 1
+"""
+
+
+@app.get("/api/recommend")
+def get_recommend(
+    lat: float = Query(..., ge=33, le=39, description="만날 곳 위도", examples=[37.4979]),
+    lng: float = Query(..., ge=124, le=132, description="만날 곳 경도", examples=[127.0276]),
+    mode: str = Query("person_first", pattern="^(person_first|car_first)$",
+                      description="person_first = 사람이 먼저 기다려요, car_first = 차가 먼저 기다려요"),
+) -> dict:
+    """만날 곳 주변에서 차가 잠깐 서서 태울 수 있는 길가 1~3곳을 이유와 함께 추천해요."""
+    if mode == "car_first":
+        raise HTTPException(status_code=501, detail="'차가 먼저' 모드(주차장 추천)는 4단계에서 만들어요")
+    try:
+        with connect() as conn:
+            cands = load_candidates(conn, lat, lng)
+            area_row = conn.execute(AREA_OF_POINT_SQL, (lng, lat)).fetchone()
+            area = _area_report(conn, *area_row) if area_row else None
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+
+    if area is not None:
+        area.pop("datasets")  # 추천 화면엔 신뢰도와 빠진 데이터만 있으면 돼요
+    return {
+        "mode": mode,
+        "meeting_point": {"lat": lat, "lng": lng},
+        "area": area,
+        **recommend(cands),
+        "notice": NOTICE,
     }
 
 

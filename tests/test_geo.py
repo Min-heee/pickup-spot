@@ -1,6 +1,6 @@
 import pytest
 
-from app.geo import parse_bbox
+from app.geo import distance_m, parse_bbox
 
 
 def test_parse_bbox_ok():
@@ -17,3 +17,16 @@ def test_parse_bbox_ok():
 def test_parse_bbox_errors(raw, msg):
     with pytest.raises(ValueError, match=msg):
         parse_bbox(raw)
+
+
+def test_distance_gangnam_to_yeoksam():
+    # PostGIS(/health/db)로 잰 강남역~역삼역 거리와 1% 안으로 맞아야 해요
+    d = distance_m(37.4979, 127.0276, 37.5006, 127.0364)
+    assert 820 < d < 845
+
+
+def test_distance_basics():
+    assert distance_m(37.5, 127.0, 37.5, 127.0) == 0
+    a = distance_m(37.5, 127.0, 37.5009, 127.0)  # 위도 0.0009도 ≈ 100m
+    assert 99 < a < 101
+    assert a == pytest.approx(distance_m(37.5009, 127.0, 37.5, 127.0))

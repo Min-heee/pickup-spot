@@ -58,8 +58,11 @@ unzip -q data/raw/nodelink/NODELINKDATA_20261201.zip -d data/raw/nodelink/extrac
 
 GDAL(`ogr2ogr`)이 필요해요: `brew install gdal`
 
-- http://127.0.0.1:8001/debug/map : 도로와 피할 곳을 실제 반경으로 그린 확인용 지도
+## 써 보기
 
+- http://127.0.0.1:8001/api/recommend?lat=37.4979&lng=127.0276 : 강남역에서 사람이 먼저 기다릴 때 추천 1~3곳 (이유·경고·신뢰도)
+- http://127.0.0.1:8001/debug/map : 도로와 피할 곳을 실제 반경으로 그린 확인용 지도. **지도를 클릭하면 그 자리에서 추천해요**
+  - 다른 곳에서 시작하려면 `?lat=35.8151&lng=127.1530` 처럼 붙여요
 - http://127.0.0.1:8001/api/coverage?sido=서울특별시&sigungu=강남구 : 그 지역 데이터 신뢰도
 - http://127.0.0.1:8001/api/coverage/summary : 전국 현황
 
@@ -69,14 +72,17 @@ GDAL(`ogr2ogr`)이 필요해요: `brew install gdal`
 .venv/bin/pytest
 ```
 
+`tests/test_recommend_db.py`는 실제 전국 데이터로 12개 도시에서 추천해 보고, **추천 지점이 피할 곳과 0건 겹치는지** 추천 코드와 따로 쓴 SQL로 다시 재요. DB에 접속할 수 없으면 건너뛰어요.
+
 ## 폴더 구조
 
 ```
 pickup-spot/
 ├── app/             서버 코드
 │   ├── main.py      서버 시작점, API
+│   ├── recommend.py 추천 (후보 만들기 → 빼기 → 점수 → 고르기 → 이유)
 │   ├── coverage.py  신뢰도 규칙
-│   ├── geo.py       지도 범위(bbox) 검사
+│   ├── geo.py       지도 범위(bbox) 검사, 거리 계산
 │   ├── static/      확인용 지도 화면
 │   └── db.py        DB 연결
 ├── pipeline/        데이터 정제·적재

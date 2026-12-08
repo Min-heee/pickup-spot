@@ -321,7 +321,7 @@ def _blank_to_none(raw: str | None) -> str | None:
 CROSSWALK_LEGAL_M = 10      # 도로교통법: 횡단보도로부터 10m 이내 정차·주차 금지
 HYDRANT_RADIUS_M = 5        # 소방용수시설 5m (제32조 6호)
 BUS_STOP_RADIUS_M = 10      # 버스정류장 표지판·기둥 10m (제32조 4호)
-CHILD_ZONE_RADIUS_M = 300   # 가정: 보호구역 범위 데이터가 없어 시설 기준 300m로 근사 (5단계 현장 검증으로 조정)
+CHILD_ZONE_RADIUS_M = 300   # 가정: 보호구역 범위 데이터가 없어 시설 기준 300m로 근사. 추천은 100m 안만 빼고 나머지는 경고 (app/recommend.py)
 PARKING_CCTV_RADIUS_M = 50  # 가정: 촬영 범위 데이터가 없어 50m로 근사 (5단계 현장 검증으로 조정)
 
 CROSSWALK_DEFAULT_WIDTH_M = 4.0    # 폭 값이 이상할 때 (횡단보도 최소 폭)
