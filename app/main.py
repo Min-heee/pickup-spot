@@ -1,12 +1,16 @@
 """서버의 시작점이에요. uvicorn이 이 파일의 `app`을 찾아서 실행해요."""
 
+import json
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
 
 from app.coverage import KIND_LABELS, MESSAGES, REQUIRED_KINDS, reliability
 from app.db import connect
+from app.geo import parse_bbox
 from pipeline.clean import INCHEON_OLD_SIGUNGU, normalize_sido, sigungu_key
 
 app = FastAPI(
@@ -141,3 +145,83 @@ def coverage_summary() -> dict:
             for k in kinds
         ],
     }
+
+
+MAX_FEATURES = 5000
+ENVELOPE = "ST_MakeEnvelope(%s, %s, %s, %s, 4326)"
+
+
+def _bbox_or_422(bbox: str) -> tuple[float, float, float, float]:
+    try:
+        return parse_bbox(bbox)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
+def _hazard_name(kind: str, attrs: dict) -> str | None:
+    return attrs.get("name") or attrs.get("place") or attrs.get("facility") or attrs.get("detail")
+
+
+@app.get("/api/hazards")
+def get_hazards(bbox: str = Query(..., examples=["127.024,37.495,127.031,37.500"])) -> dict:
+    """지도 화면 범위 안의 피할 곳을 GeoJSON으로 돌려줘요. 반경(m)도 함께 줘요."""
+    west, south, east, north = _bbox_or_422(bbox)
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                f"""select kind, ST_X(geom::geometry), ST_Y(geom::geometry), radius_m, sigungu, attrs
+                    from hazard_points
+                    where geom && {ENVELOPE}::geography
+                    limit %s""",
+                (west, south, east, north, MAX_FEATURES + 1),
+            ).fetchall()
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "kind": kind, "label": KIND_LABELS.get(kind, kind), "radius_m": radius,
+                "sigungu": sigungu, "name": _hazard_name(kind, attrs),
+            },
+        }
+        for kind, lon, lat, radius, sigungu, attrs in rows[:MAX_FEATURES]
+    ]
+    return {"type": "FeatureCollection", "truncated": len(rows) > MAX_FEATURES, "features": features}
+
+
+@app.get("/debug/roads", include_in_schema=False)
+def debug_roads(bbox: str) -> dict:
+    """확인용: 지도 범위 안의 도로(표준노드링크 링크)."""
+    west, south, east, north = _bbox_or_422(bbox)
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                f"""select link_id, road_rank, road_type, road_name, lanes, ST_AsGeoJSON(geom, 6)
+                    from road_links
+                    where geom && {ENVELOPE}::geography
+                    limit %s""",
+                (west, south, east, north, MAX_FEATURES + 1),
+            ).fetchall()
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+    features = [
+        {
+            "type": "Feature",
+            "geometry": json.loads(geom),
+            "properties": {"link_id": link_id, "road_rank": rank, "road_type": rtype,
+                           "road_name": name, "lanes": lanes},
+        }
+        for link_id, rank, rtype, name, lanes, geom in rows[:MAX_FEATURES]
+    ]
+    return {"type": "FeatureCollection", "truncated": len(rows) > MAX_FEATURES, "features": features}
+
+
+DEBUG_MAP = Path(__file__).parent / "static" / "debug_map.html"
+
+
+@app.get("/debug/map", response_class=HTMLResponse, include_in_schema=False)
+def debug_map() -> str:
+    """확인용 지도: 도로와 피할 곳을 실제 반경 그대로 그려요."""
+    return DEBUG_MAP.read_text(encoding="utf-8")

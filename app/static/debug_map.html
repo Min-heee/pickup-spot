@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>확인용 지도 · 픽업스팟</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  /* 색은 dataviz 검증기로 확인한 5색 (지도에서 모든 쌍이 구별돼요). 어린이보호구역은 색 대신 회색 점선 구역으로 */
+  :root {
+    --surface: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --line: #d9d9d9;
+    --intersection: #257de0;
+    --crosswalk: #00b894;
+    --bus_stop: #f2a600;
+    --hydrant: #ec4647;
+    --parking_cctv: #008a17;
+    --child_zone: #808080;
+    --road: #6b6b6b;
+    --road-major: #333333;
+  }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .panel {
+    position: absolute; top: 12px; left: 12px; z-index: 1000; width: 248px;
+    background: var(--surface); color: var(--text-primary); border-radius: 10px;
+    box-shadow: 0 2px 12px rgba(0,0,0,.18); padding: 14px 14px 10px; font-size: 13px;
+  }
+  .panel h1 { font-size: 15px; margin: 0 0 2px; }
+  .panel .sub { color: var(--text-secondary); font-size: 12px; margin: 0 0 10px; }
+  .row { display: grid; grid-template-columns: 18px 14px 1fr auto; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
+  .row input { margin: 0; }
+  .sw { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--surface); box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+  .sw.zone { border-radius: 2px; background: transparent !important; border: 2px dashed var(--child_zone); box-shadow: none; }
+  .sw.road { border-radius: 1px; height: 3px; border: 0; box-shadow: none; background: var(--road-major); }
+  .count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+  #status { color: var(--text-secondary); font-size: 12px; margin-top: 8px; min-height: 16px; }
+  #status.warn { color: #b25e00; }
+  .leaflet-tooltip { font-size: 12px; line-height: 1.45; }
+  .tt-kind { font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h1>확인용 지도</h1>
+  <p class="sub">원 = 추천에서 빼는 반경 (실제 크기)</p>
+  <div id="legend"></div>
+  <hr>
+  <label class="row"><input type="checkbox" id="show-roads" checked><span class="sw road"></span><span>도로 (점선 = 다리·터널 등)</span><span class="count" id="count-roads"></span></label>
+  <div id="status">불러오는 중…</div>
+</div>
+<script>
+const KINDS = [
+  ["intersection", "교차로"],
+  ["crosswalk", "횡단보도"],
+  ["bus_stop", "버스정류장"],
+  ["hydrant", "소화전"],
+  ["parking_cctv", "주정차 CCTV"],
+  ["child_zone", "어린이보호구역"],
+];
+const css = getComputedStyle(document.documentElement);
+const color = k => css.getPropertyValue("--" + k).trim();
+const MIN_ZOOM = 16;
+
+const map = L.map("map", { zoomControl: false }).setView([37.4979, 127.0276], 17);  // 강남역
+L.control.zoom({ position: "topright" }).addTo(map);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+}).addTo(map);
+
+const roadLayer = L.layerGroup().addTo(map);
+const kindLayers = Object.fromEntries(KINDS.map(([k]) => [k, L.layerGroup().addTo(map)]));
+
+// 범례 = 켜고 끄기
+const legend = document.getElementById("legend");
+for (const [k, label] of KINDS) {
+  const row = document.createElement("label");
+  row.className = "row";
+  row.innerHTML = `<input type="checkbox" checked data-kind="${k}">
+    <span class="sw ${k === "child_zone" ? "zone" : ""}" style="background:${color(k)}"></span>
+    <span>${label}</span><span class="count" id="count-${k}"></span>`;
+  legend.appendChild(row);
+}
+legend.addEventListener("change", e => {
+  const layer = kindLayers[e.target.dataset.kind];
+  e.target.checked ? map.addLayer(layer) : map.removeLayer(layer);
+});
+document.getElementById("show-roads").addEventListener("change", e => {
+  e.target.checked ? map.addLayer(roadLayer) : map.removeLayer(roadLayer);
+});
+
+const status = document.getElementById("status");
+const setStatus = (text, warn = false) => { status.textContent = text; status.className = warn ? "warn" : ""; };
+
+const RANK = { "101": "고속국도", "102": "도시고속도로", "103": "일반국도", "104": "특별·광역시도",
+               "105": "국가지원지방도", "106": "지방도", "107": "시군구도" };
+const roadWeight = r => (r === "101" || r === "102") ? 5 : (r === "103" || r === "104") ? 4 : (r === "105" || r === "106") ? 3 : 2;
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function drawRoads(fc) {
+  roadLayer.clearLayers();
+  for (const f of fc.features) {
+    const p = f.properties;
+    const line = L.geoJSON(f, { style: {
+      color: (p.road_rank === "101" || p.road_rank === "102") ? color("road-major") : color("road"),
+      weight: roadWeight(p.road_rank), opacity: 0.75,
+      dashArray: p.road_type && p.road_type !== "000" ? "6 5" : null,
+    }});
+    line.bindTooltip(`<span class="tt-kind">${esc(p.road_name || "이름 없는 도로")}</span><br>${RANK[p.road_rank] || p.road_rank} · 이 방향 ${p.lanes}차로${p.road_type !== "000" ? " · 다리·터널 등" : ""}`, { sticky: true });
+    roadLayer.addLayer(line);
+  }
+  document.getElementById("count-roads").textContent = fc.features.length.toLocaleString();
+}
+
+function drawHazards(fc) {
+  Object.values(kindLayers).forEach(l => l.clearLayers());
+  const counts = {};
+  for (const f of fc.features) {
+    const p = f.properties, [lon, lat] = f.geometry.coordinates, c = color(p.kind);
+    counts[p.kind] = (counts[p.kind] || 0) + 1;
+    const tip = `<span class="tt-kind">${esc(p.label)}</span>${p.name ? "<br>" + esc(p.name) : ""}<br>반경 ${p.radius_m}m · ${esc(p.sigungu)}`;
+    const zone = p.kind === "child_zone";
+    L.circle([lat, lon], {
+      radius: p.radius_m, color: c, weight: zone ? 1.5 : 1.5, opacity: 0.9,
+      dashArray: zone ? "6 6" : null, fill: !zone, fillColor: c, fillOpacity: 0.14,
+    }).bindTooltip(tip, { sticky: true }).addTo(kindLayers[p.kind]);
+    L.circleMarker([lat, lon], {  // 가운데 점: 흰 테두리로 겹쳐도 구별돼요
+      radius: 4, color: color("surface") || "#fff", weight: 2, fillColor: c, fillOpacity: 1,
+    }).bindTooltip(tip).addTo(kindLayers[p.kind]);
+  }
+  for (const [k] of KINDS) document.getElementById("count-" + k).textContent = (counts[k] || 0).toLocaleString();
+}
+
+let seq = 0;
+async function refresh() {
+  if (map.getZoom() < MIN_ZOOM) {
+    roadLayer.clearLayers(); Object.values(kindLayers).forEach(l => l.clearLayers());
+    setStatus(`줌 ${MIN_ZOOM} 이상으로 확대하면 불러와요`);
+    return;
+  }
+  const b = map.getBounds();
+  const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(6)).join(",");
+  const my = ++seq;
+  setStatus("불러오는 중…");
+  try {
+    const [roads, hazards] = await Promise.all([
+      fetch(`/debug/roads?bbox=${bbox}`).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail))),
+      fetch(`/api/hazards?bbox=${bbox}`).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail))),
+    ]);
+    if (my !== seq) return;  // 더 최근 요청이 있으면 버려요
+    drawRoads(roads); drawHazards(hazards);
+    const cut = roads.truncated || hazards.truncated;
+    setStatus(cut ? "너무 많아서 일부만 보여요. 더 확대하세요" : "가운데 점이나 원에 마우스를 올리면 정보가 나와요", cut);
+  } catch (err) {
+    if (my === seq) setStatus("불러오지 못했어요: " + err, true);
+  }
+}
+map.on("moveend", refresh);
+refresh();
+</script>
+</body>
+</html>

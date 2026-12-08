@@ -92,3 +92,19 @@ create table if not exists pipeline_runs (
   reject_reasons  jsonb not null default '{}',  -- {"좌표 범위 밖": 1, ...}
   fixes           jsonb not null default '{}'   -- {"인천 옛 구 이름 → 새 구": 812, ...}
 );
+
+-- 도로 (표준노드링크의 링크). 2단계에서 넣어요.
+-- 링크는 방향이 있어요: 양방향 도로는 보통 방향마다 링크가 하나씩 있어요.
+create table if not exists road_links (
+  link_id     text primary key,
+  f_node      text not null,             -- 시작 노드
+  t_node      text not null,             -- 끝 노드
+  road_rank   text,                      -- 도로 등급 (101 고속국도, 102 도시고속도로 ... 아래 표 참고)
+  road_type   text,                      -- 도로 유형 (다리·터널 등)
+  road_name   text,
+  lanes       smallint,                  -- 이 방향 차로 수
+  max_spd     smallint,
+  geom        geography(LineString, 4326) not null,
+  length_m    real
+);
+create index if not exists road_links_geom_idx on road_links using gist (geom);

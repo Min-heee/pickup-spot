@@ -224,3 +224,89 @@ def test_clean_no_parking_zone_flags_time_problem():
     assert rec.values["times"]["weekday"]["ban"] == [["08:00", "18:00"]]
     assert rec.values["times"]["issues"] == ["weekday_allow"]
     assert rec.values["holiday_allowed"] is True
+
+
+# --- 2단계: 버스정류장 -----------------------------------------------------------
+
+@pytest.mark.parametrize("city, expected", [
+    ("경상남도 마산시", ("경상남도", "창원시")),
+    ("경상남도 진해시", ("경상남도", "창원시")),
+    ("충청남도 연기군", ("세종특별자치시", "세종특별자치시")),
+    ("충청북도 청원군", ("충청북도", "청주시")),
+])
+def test_resolve_area_renamed_sigungu(city, expected):
+    got = clean.resolve_area(None, None, city, None, 36.5, 127.5)
+    assert got[:2] == expected
+    assert "옛 시군 이름 → 지금 이름" in got[2]
+
+
+BUS = {"정류장번호": "ADB354000317", "정류장명": "천전1리", "위도": "36.53063", "경도": "128.857546",
+       "정보수집일": "2026-11-09", "도시명": "경상북도 안동시", "관리도시명": "안동BIS"}
+
+
+def test_clean_bus_stop_leaves_area_to_location():
+    # 도시명은 관리하는 BIS의 도시라서 믿지 않고, 적재할 때 위치로 정해요
+    rec = clean.clean_bus_stop(BUS)
+    assert rec.values["kind"] == "bus_stop"
+    assert rec.values["radius_m"] == 10
+    assert (rec.values["sido"], rec.values["sigungu"]) == (None, None)
+    assert rec.values["attrs"]["system_city"] == "경상북도 안동시"
+    assert str(rec.values["data_date"]) == "2026-11-09"
+
+
+@pytest.mark.parametrize("name", ["홍대입구역(미정차)", "가상정류장1", "(가상)웅장로 분기점1"])
+def test_clean_bus_stop_drops_points_where_bus_does_not_stop(name):
+    assert clean.clean_bus_stop({**BUS, "정류장명": name}) == "버스가 서지 않는 점 (미정차·가상)"
+
+
+def test_clean_bus_stop_keeps_temporary_stop():
+    assert isinstance(clean.clean_bus_stop({**BUS, "정류장명": "진해탑(임시)"}), clean.Record)
+
+
+# --- 2단계: 교차로 --------------------------------------------------------------
+
+from datetime import date  # noqa: E402
+
+NODE = {"node_id": "1000000001", "node_type": "101", "node_name": "강남역사거리",
+        "lon": 127.0276, "lat": 37.4979, "neighbors": 4, "max_lanes": 4, "ranks": ["104"]}
+D = date(2026, 12, 1)
+
+
+@pytest.mark.parametrize("lanes, expected", [
+    (1, 8.9),    # 왕복 2차로(폭 6.5m)
+    (2, 13.2),   # 왕복 4차로(폭 13m)
+    (4, 22.2),   # 왕복 8차로(폭 26m)
+    (None, 8.9),  # 모르면 1차로로
+])
+def test_intersection_radius(lanes, expected):
+    assert clean.intersection_radius(lanes) == expected
+
+
+def test_clean_intersection_by_type():
+    rec = clean.clean_intersection(NODE, D)
+    assert rec.values["kind"] == "intersection"
+    assert rec.values["radius_m"] == 22.2
+    assert rec.values["sigungu"] is None  # 적재할 때 위치로 채워요
+
+
+def test_clean_intersection_type_101_with_two_roads_is_kept():
+    # 지도에 없는 골목이 붙은 교차로일 수 있어서 넣어요 (안전한 쪽)
+    assert isinstance(clean.clean_intersection({**NODE, "neighbors": 2}, D), clean.Record)
+
+
+def test_clean_intersection_by_shape():
+    # 유형은 속성변화점(103)이어도 실제로 3갈래면 교차로예요
+    assert isinstance(clean.clean_intersection({**NODE, "node_type": "103", "neighbors": 3}, D), clean.Record)
+
+
+def test_clean_intersection_rejects_plain_node():
+    assert clean.clean_intersection({**NODE, "node_type": "107", "neighbors": 2}, D) == "교차로 아님"
+
+
+def test_clean_intersection_rejects_expressway_only():
+    out = clean.clean_intersection({**NODE, "node_type": "106", "ranks": ["101"]}, D)
+    assert out == "고속도로에만 붙은 노드"
+
+
+def test_clean_intersection_keeps_ramp_meeting_local_road():
+    assert isinstance(clean.clean_intersection({**NODE, "node_type": "106", "ranks": ["101", "104"]}, D), clean.Record)

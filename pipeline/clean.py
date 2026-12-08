@@ -94,6 +94,14 @@ SIGUNGU_TYPOS = {
     ("인천광역시", "웅진군"): "옹진군",
 }
 
+# 통합·편입으로 없어진 시군 → 지금 (시도, 시군구). 버스정류장 도시명에서 찾았어요.
+SIGUNGU_RENAMED = {
+    ("경상남도", "마산시"): ("경상남도", "창원시"),          # 2010 창원시 통합
+    ("경상남도", "진해시"): ("경상남도", "창원시"),          # 2010 창원시 통합
+    ("충청남도", "연기군"): ("세종특별자치시", "세종특별자치시"),  # 2012 세종시 출범
+    ("충청북도", "청원군"): ("충청북도", "청주시"),          # 2014 청주시 통합
+}
+
 _SIGUNGU_RE = re.compile(r"^(.+?[시군구])")
 
 
@@ -201,6 +209,9 @@ def resolve_area(
         sigungu = next((g for s, g in from_addr if s == sido and g), None)
         if sigungu and from_addr[0][1] is None:
             fixes.append("시군구를 다른 칸(지번주소·관리기관명)에서 찾음")
+    if (sido, sigungu) in SIGUNGU_RENAMED:
+        sido, sigungu = SIGUNGU_RENAMED[(sido, sigungu)]
+        fixes.append("옛 시군 이름 → 지금 이름")
     if sido == "세종특별자치시":
         sigungu = sido
     if not sigungu:
@@ -308,7 +319,8 @@ def _blank_to_none(raw: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 CROSSWALK_LEGAL_M = 10      # 도로교통법: 횡단보도로부터 10m 이내 정차·주차 금지
-HYDRANT_RADIUS_M = 5        # 소방용수시설 5m
+HYDRANT_RADIUS_M = 5        # 소방용수시설 5m (제32조 6호)
+BUS_STOP_RADIUS_M = 10      # 버스정류장 표지판·기둥 10m (제32조 4호)
 CHILD_ZONE_RADIUS_M = 300   # 가정: 보호구역 범위 데이터가 없어 시설 기준 300m로 근사 (5단계 현장 검증으로 조정)
 PARKING_CCTV_RADIUS_M = 50  # 가정: 촬영 범위 데이터가 없어 50m로 근사 (5단계 현장 검증으로 조정)
 
@@ -524,3 +536,90 @@ def clean_no_parking_zone(row: dict) -> Record | str:
         "agency": _blank_to_none(row.get("관리기관명")),
         "data_date": parse_date(row.get("데이터기준일자")),
     }, fixes)
+
+
+_NOT_A_STOP_RE = re.compile(r"미정차|가상정류장|\(가상\)")
+
+
+def clean_bus_stop(row: dict) -> Record | str:
+    """버스정류장 (국토교통부 전국 버스정류장 위치정보, CP949).
+
+    도시명("경상북도 안동시")은 정류장이 있는 곳이 아니라 그 정류장을 관리하는 BIS의 도시예요.
+    (예: 전주 BIS가 완주군 정류장도 관리해요. 도시명으로 정하면 13%가 틀려요)
+    그래서 시도·시군구는 비워 두고, 적재할 때 가장 가까운 소화전 기준으로 정해요.
+    """
+    name = _blank_to_none(row.get("정류장명"))
+    if not name:
+        return "정류장 이름 없음"
+    if _NOT_A_STOP_RE.search(name):
+        return "버스가 서지 않는 점 (미정차·가상)"
+    pt = parse_point(row.get("위도"), row.get("경도"))
+    if isinstance(pt, str):
+        return pt
+    lat, lon = pt
+    attrs = {k: v for k, v in {
+        "name": name,
+        "system": _blank_to_none(row.get("관리도시명")),
+        "system_city": _blank_to_none(row.get("도시명")),
+    }.items() if v}
+    return Record(_hazard("bus_stop", "bus_stops", lat, lon, BUS_STOP_RADIUS_M, None, None,
+                          row.get("정류장번호"), attrs, row.get("정보수집일")))
+
+
+# ---------------------------------------------------------------------------
+# 교차로 (표준노드링크의 노드)
+# ---------------------------------------------------------------------------
+# 노드 유형: 101 교차로, 102 도로 시·종점, 103 속성변화점, 104 다리·터널 시·종점,
+#           105 행정경계, 106 IC·JC 연결, 107 최소노드배치점 (노드 이름과 비교해서 확인)
+# 도로 등급: 101 고속국도, 102 도시고속도로, 103 일반국도, 104 특별·광역시도,
+#           105 국가지원지방도, 106 지방도, 107 시군구도 (도로 이름과 비교해서 확인)
+
+INTERSECTION_LEGAL_M = 5        # 교차로 가장자리·도로 모퉁이 5m (제32조 2호)
+LANE_WIDTH_M = 3.25             # 차로 하나 폭 (도시부 일반 3.0~3.5m)
+INTERSECTION_NODE_TYPES = ("101", "106")
+EXPRESSWAY_RANKS = frozenset({"101", "102"})
+
+
+def intersection_radius(max_lanes: int | None) -> float:
+    """교차로 가운데 점에서 쓸 반경.
+
+    링크의 차로 수는 한 방향 기준이라, 도로 폭 = 차로 수 × 2방향 × 3.25m로 어림해요.
+    교차로 가장자리는 가운데에서 (폭/2)만큼 떨어져 있고, 길가에 선 차는 옆으로 (폭/2)만큼 떨어져 있어서
+    반경 = √((폭/2 + 5)² + (폭/2)²). 일방통행이면 폭을 넉넉하게 잡게 되는데, 피할 곳은 넉넉한 쪽이 안전해요.
+    """
+    lanes = max_lanes if max_lanes and max_lanes > 0 else 1
+    half = lanes * 2 * LANE_WIDTH_M / 2
+    return round(math.hypot(half + INTERSECTION_LEGAL_M, half), 1)
+
+
+def clean_intersection(row: dict, data_date: date) -> Record | str:
+    """노드 하나를 교차로로 넣을지 정해요.
+
+    교차로로 보는 경우 (안전한 쪽으로 넉넉하게):
+    - 노드 유형이 101(교차로)·106(IC·JC 연결)이거나
+    - 실제로 서로 다른 노드 3개 이상과 이어져 있을 때 (도로 3갈래 이상)
+    101인데 2갈래뿐인 노드도 넣어요. 지도에 없는 작은 골목이 붙은 교차로일 수 있어서요.
+    """
+    neighbors = row.get("neighbors") or 0
+    if row.get("node_type") not in INTERSECTION_NODE_TYPES and neighbors < 3:
+        return "교차로 아님"
+    ranks = set(row.get("ranks") or [])
+    if ranks and ranks <= EXPRESSWAY_RANKS:
+        return "고속도로에만 붙은 노드"
+    pt = parse_point(row.get("lat"), row.get("lon"))
+    if isinstance(pt, str):
+        return pt
+    lat, lon = pt
+    name = _blank_to_none(row.get("node_name"))
+    attrs = {k: v for k, v in {
+        "name": name,
+        "node_type": row.get("node_type"),
+        "neighbors": neighbors,
+        "max_lanes": row.get("max_lanes"),
+    }.items() if v is not None}
+    return Record({
+        "kind": "intersection", "lat": lat, "lon": lon,
+        "radius_m": intersection_radius(row.get("max_lanes")),
+        "sido": None, "sigungu": None, "source": "nodelink",
+        "source_ref": row.get("node_id"), "attrs": attrs, "data_date": data_date,
+    })

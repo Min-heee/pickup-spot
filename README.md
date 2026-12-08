@@ -47,6 +47,19 @@ python3 -I scripts/fetch_standard.py 15028200 data/raw/cameras
 
 테이블이 없으면 `sql/schema.sql`로 만들고, 같은 출처의 행을 지운 뒤 다시 넣어요. 여러 번 실행해도 괜찮아요.
 
+버스정류장(`bus_stops`)은 소화전 다음에 넣어야 해요. 시군구를 가장 가까운 소화전 기준으로 정하거든요.
+
+도로·교차로 (표준노드링크, ITS 국가교통정보센터 `NODELINKDATA.zip`을 풀어 둔 폴더와 기준일):
+
+```bash
+unzip -q data/raw/nodelink/NODELINKDATA_20261201.zip -d data/raw/nodelink/extracted
+.venv/bin/python -m pipeline.nodelink data/raw/nodelink/extracted 2026-12-01   # 약 4분
+```
+
+GDAL(`ogr2ogr`)이 필요해요: `brew install gdal`
+
+- http://127.0.0.1:8001/debug/map : 도로와 피할 곳을 실제 반경으로 그린 확인용 지도
+
 - http://127.0.0.1:8001/api/coverage?sido=서울특별시&sigungu=강남구 : 그 지역 데이터 신뢰도
 - http://127.0.0.1:8001/api/coverage/summary : 전국 현황
 
@@ -63,10 +76,13 @@ pickup-spot/
 ├── app/             서버 코드
 │   ├── main.py      서버 시작점, API
 │   ├── coverage.py  신뢰도 규칙
+│   ├── geo.py       지도 범위(bbox) 검사
+│   ├── static/      확인용 지도 화면
 │   └── db.py        DB 연결
 ├── pipeline/        데이터 정제·적재
 │   ├── clean.py     정제 규칙 (DB를 건드리지 않아서 테스트하기 쉬워요)
-│   └── load.py      DB에 넣기
+│   ├── load.py      CSV를 DB에 넣기
+│   └── nodelink.py  표준노드링크(SHP) → 도로·교차로
 ├── sql/schema.sql   테이블 정의
 ├── tests/           자동 테스트
 ├── scripts/         공공데이터 받기
