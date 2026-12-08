@@ -1,0 +1,15 @@
+# 가상환경: requirements.txt로 언제든 다시 만들 수 있어요
+.venv/
+
+# 파이썬 임시 파일
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 공공데이터 원본: 용량이 커서(약 85MB) 올리지 않고, scripts/로 언제든 다시 받아요
+data/raw/
+
+# 비밀 정보(DB 비밀번호, API 키): 절대 올리면 안 돼요
+.env
+
+.DS_Store
