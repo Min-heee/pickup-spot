@@ -1,13 +1,18 @@
 """서버의 시작점이에요. uvicorn이 이 파일의 `app`을 찾아서 실행해요."""
 
-from fastapi import FastAPI, HTTPException
+from collections import Counter, defaultdict
 
+import psycopg
+from fastapi import FastAPI, HTTPException, Query
+
+from app.coverage import KIND_LABELS, MESSAGES, REQUIRED_KINDS, reliability
 from app.db import connect
+from pipeline.clean import INCHEON_OLD_SIGUNGU, normalize_sido, sigungu_key
 
 app = FastAPI(
     title="픽업스팟 (가칭)",
     description="데리러 갈 때 합법적이고 안전하게 태울 수 있는 지점을 추천하는 서버예요.",
-    version="0.0.1",
+    version="0.1.0",
 )
 
 
@@ -42,4 +47,97 @@ def health_db() -> dict[str, str]:
         "postgres": postgres,
         "postgis": postgis,
         "gangnam_to_yeoksam_m": f"{meters:.0f}",
+    }
+
+
+def _db_unavailable(e: Exception) -> HTTPException:
+    return HTTPException(status_code=503, detail=f"DB 접속 실패: {type(e).__name__}")
+
+
+def _kind_item(kind: str, **extra) -> dict:
+    return {"kind": kind, "label": KIND_LABELS.get(kind, kind), **extra}
+
+
+@app.get("/api/coverage")
+def get_coverage(
+    sido: str = Query(..., examples=["서울특별시"]),
+    sigungu: str = Query(..., examples=["강남구"]),
+) -> dict:
+    """한 시군구의 데이터 현황과 신뢰도를 알려줘요.
+
+    옛 이름이나 줄임말도 받아요. 예: 광주광역시 → 전남광주통합특별시, 창원시 의창구 → 창원시
+    """
+    sido_n = normalize_sido(sido)
+    if not sido_n:
+        raise HTTPException(status_code=422, detail=f"모르는 시도예요: {sido}")
+    sigungu_n = sigungu_key(sido_n, sigungu)
+    if not sigungu_n:
+        raise HTTPException(status_code=422, detail=f"시군구 이름을 알 수 없어요: {sigungu}")
+
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "select kind, row_count, latest_date from coverage where sido = %s and sigungu = %s",
+                (sido_n, sigungu_n),
+            ).fetchall()
+            loaded_kinds = {r[0] for r in conn.execute("select distinct kind from coverage")}
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+
+    if not rows:
+        if sido_n == "인천광역시" and sigungu_n in INCHEON_OLD_SIGUNGU:
+            raise HTTPException(
+                status_code=404,
+                detail=f"인천 {sigungu_n}는 2026-07-01에 {INCHEON_OLD_SIGUNGU[sigungu_n]}(으)로 바뀌었어요",
+            )
+        raise HTTPException(status_code=404, detail=f"데이터가 하나도 없는 지역이에요: {sido_n} {sigungu_n}")
+
+    counts = {kind: n for kind, n, _ in rows}
+    level, missing = reliability(counts)
+    return {
+        "sido": sido_n,
+        "sigungu": sigungu_n,
+        "reliability": level,
+        "message": MESSAGES[level],
+        "missing": [
+            # 전국에 아직 안 넣은 데이터와, 이 지역만 자료가 없는 데이터를 구분해요
+            _kind_item(k, reason="이 지역 자료 없음" if k in loaded_kinds else "아직 넣지 않음 (전국)")
+            for k in missing
+        ],
+        "datasets": [
+            _kind_item(kind, count=n, latest_date=latest)
+            for kind, n, latest in sorted(rows, key=lambda r: r[0])
+        ],
+    }
+
+
+@app.get("/api/coverage/summary")
+def coverage_summary() -> dict:
+    """전국 시군구의 데이터 현황을 한눈에 봐요."""
+    try:
+        with connect() as conn:
+            rows = conn.execute("select sido, sigungu, kind, row_count from coverage").fetchall()
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+
+    by_area: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
+    rows_by_kind: Counter[str] = Counter()
+    for sido, sigungu, kind, n in rows:
+        by_area[(sido, sigungu)][kind] = n
+        rows_by_kind[kind] += n
+
+    levels = Counter(reliability(counts)[0] for counts in by_area.values())
+    kinds = list(REQUIRED_KINDS) + sorted(k for k in rows_by_kind if k not in REQUIRED_KINDS)
+    return {
+        "areas": len(by_area),
+        "by_reliability": {lv: levels.get(lv, 0) for lv in ("높음", "보통", "낮음")},
+        "by_kind": [
+            _kind_item(
+                k,
+                required=k in REQUIRED_KINDS,
+                areas_with_data=sum(1 for c in by_area.values() if c.get(k, 0) > 0),
+                rows=rows_by_kind.get(k, 0),
+            )
+            for k in kinds
+        ],
     }

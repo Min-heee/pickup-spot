@@ -38,14 +38,38 @@ python3 -I scripts/fetch_standard.py 15028200 data/raw/cameras
 
 데이터별 번호와 폴더는 [docs/데이터조사.md](docs/데이터조사.md)에 있어요.
 
+## DB에 넣기
+
+```bash
+.venv/bin/python -m pipeline.load              # 6종 모두 (약 11초)
+.venv/bin/python -m pipeline.load hydrants     # 하나만
+```
+
+테이블이 없으면 `sql/schema.sql`로 만들고, 같은 출처의 행을 지운 뒤 다시 넣어요. 여러 번 실행해도 괜찮아요.
+
+- http://127.0.0.1:8001/api/coverage?sido=서울특별시&sigungu=강남구 : 그 지역 데이터 신뢰도
+- http://127.0.0.1:8001/api/coverage/summary : 전국 현황
+
+## 테스트
+
+```bash
+.venv/bin/pytest
+```
+
 ## 폴더 구조
 
 ```
 pickup-spot/
 ├── app/             서버 코드
-│   ├── main.py      서버 시작점
+│   ├── main.py      서버 시작점, API
+│   ├── coverage.py  신뢰도 규칙
 │   └── db.py        DB 연결
-├── scripts/         공공데이터 받기·정제 스크립트
+├── pipeline/        데이터 정제·적재
+│   ├── clean.py     정제 규칙 (DB를 건드리지 않아서 테스트하기 쉬워요)
+│   └── load.py      DB에 넣기
+├── sql/schema.sql   테이블 정의
+├── tests/           자동 테스트
+├── scripts/         공공데이터 받기
 ├── data/raw/        받은 원본 (git에 올리지 않음)
 └── docs/            설계서, 데이터 조사, 검증 기록
 ```
