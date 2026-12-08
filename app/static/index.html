@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b4f9c">
+<title>픽업스팟 · 어디서 태울까</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  #map { position: fixed; inset: 0; }
+
+  /* 위: 누가 먼저 기다리는지 */
+  .top {
+    position: fixed; z-index: 1000; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top));
+    display: flex; gap: 8px; pointer-events: none;
+  }
+  .top > * { pointer-events: auto; }
+  .modes {
+    flex: 1; display: grid; grid-template-columns: 1fr 1fr; padding: 4px; gap: 4px;
+    background: var(--paper); border-radius: 14px; box-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+  }
+  .modes label { position: relative; }
+  .modes input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .modes span {
+    display: block; padding: 9px 6px; border-radius: 10px; text-align: center;
+    font-weight: 700; font-size: 14px; line-height: 1.25; color: var(--asphalt-2);
+  }
+  .modes small { display: block; font-weight: 500; font-size: 11.5px; }
+  .modes input:checked + span { background: var(--asphalt); color: #fff; }
+  .modes input:focus-visible + span { outline: 3px solid var(--yellow); outline-offset: 1px; }
+  .locate {
+    width: 52px; border-radius: 14px; border: 0; background: var(--paper);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .18); font-size: 12px; font-weight: 700; line-height: 1.2;
+  }
+
+  /* 아래: 결과 시트 */
+  .sheet {
+    position: fixed; z-index: 1000; left: 0; right: 0; bottom: 0; max-height: 56vh; overflow-y: auto;
+    background: var(--paper); border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+    box-shadow: 0 -4px 18px rgba(0, 0, 0, .16);
+    padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+  .sheet::before {
+    content: ""; display: block; width: 40px; height: 4px; margin: 0 auto 10px;
+    border-radius: 2px; background: var(--curb);
+  }
+  @media (min-width: 720px) {
+    .sheet { left: 12px; right: auto; bottom: 12px; top: 84px; width: 380px; max-height: none; border-radius: var(--sheet-radius); }
+    .sheet::before { display: none; }
+  }
+  .prompt h1 { font-size: 20px; line-height: 1.35; margin: 2px 0 4px; font-weight: 800; letter-spacing: -0.01em; }
+  .prompt p { margin: 0 0 8px; color: var(--asphalt-2); }
+
+  .area { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 10px; }
+  .area b { font-size: 16px; }
+  .level { font-size: 12.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--fog); }
+  .level.low { background: #fff7da; color: var(--yellow-ink); }
+  .area p { flex-basis: 100%; margin: 0; color: var(--asphalt-2); font-size: 13px; }
+  .guide { margin: 0 0 10px; padding: 10px 12px; border-radius: var(--radius); background: #eaf1fb; color: #173f7a; font-size: 13.5px; }
+
+  .spots { list-style: none; margin: 0; padding: 0; }
+  .spot { padding: 12px 0 14px; border-top: 1px solid var(--curb); }
+  .spot:first-child { border-top: 0; padding-top: 4px; }
+  .spot-head { display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; align-items: start; }
+  .spot-head .pin-spot { width: 30px; height: 30px; margin-top: 2px; border: 0; box-shadow: none; }
+  .spot h2 { margin: 0; font-size: 17px; line-height: 1.35; font-weight: 800; letter-spacing: -0.01em; }
+  .facts { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--asphalt-2); font-size: 13.5px; }
+  .facts li { white-space: nowrap; }
+  .address { margin: 4px 0 0; color: var(--asphalt-2); font-size: 12.5px; }
+  .road { width: 58px; height: 58px; flex: none; }
+  .spot-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .spot-actions .btn { flex: 1; min-height: 42px; font-size: 14px; }
+
+  .empty p { margin: 0 0 10px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 0 8px; font-size: 12.5px; color: var(--asphalt-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 14px; height: 14px; border-radius: 50%; background: rgba(214, 60, 47, .22); border: 1.5px solid var(--hazard); }
+  .legend i.go { border-radius: 4px; background: var(--go); border: 0; }
+  .legend i.meet { background: var(--paper); border: 4px solid var(--asphalt); }
+
+  /* 공유 창 */
+  dialog {
+    width: min(420px, calc(100% - 24px)); border: 0; border-radius: var(--sheet-radius); padding: 20px;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, .3); color: var(--asphalt);
+  }
+  dialog::backdrop { background: rgba(30, 34, 38, .5); }
+  dialog h2 { margin: 0 0 2px; font-size: 18px; font-weight: 800; }
+  dialog .spot-name { margin: 0 0 14px; color: var(--asphalt-2); }
+  dialog label { display: block; font-weight: 700; font-size: 14px; }
+  dialog label small { font-weight: 500; color: var(--asphalt-2); }
+  dialog input[type=text] {
+    display: block; width: 100%; margin-top: 6px; min-height: 46px; padding: 0 12px;
+    border: 1.5px solid var(--curb); border-radius: var(--radius); background: var(--paper); font-size: 16px;
+  }
+  dialog .row { display: flex; gap: 8px; margin-top: 12px; }
+  dialog .row .btn { flex: 1; }
+  .made { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--curb); }
+  .made input { font-size: 14px !important; }
+  .made p { margin: 8px 0 0; font-size: 13px; color: var(--asphalt-2); }
+  .status { min-height: 20px; margin: 8px 0 0; font-size: 13px; color: var(--hazard); }
+  .status.ok { color: var(--go); }
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="지도. 만날 곳을 누르면 추천해요"></div>
+
+<div class="top">
+  <fieldset class="modes" style="border:0;margin:0">
+    <legend class="visually-hidden">누가 먼저 기다려요?</legend>
+    <label><input type="radio" name="mode" value="person_first" checked>
+      <span>사람이 먼저<small>길가에서 잠깐 태워요</small></span></label>
+    <label><input type="radio" name="mode" value="car_first">
+      <span>차가 먼저<small>주차장에서 기다려요</small></span></label>
+  </fieldset>
+  <button class="locate" id="locate" type="button" hidden>내 위치</button>
+</div>
+
+<section class="sheet" id="sheet" aria-live="polite">
+  <div class="prompt">
+    <h1>만날 곳을 지도에서 눌러 주세요</h1>
+    <p>그 주변에서 합법적으로 태울 수 있는 곳을 1~3곳 찾아 드려요.</p>
+  </div>
+</section>
+
+<dialog id="share" aria-labelledby="share-title">
+  <form method="dialog">
+    <h2 id="share-title">공유 링크 만들기</h2>
+    <p class="spot-name" id="share-spot"></p>
+    <label for="place">만날 곳 이름 <small>(적지 않아도 돼요)</small>
+      <input type="text" id="place" maxlength="40" placeholder="예: 강남역 11번 출구" autocomplete="off">
+    </label>
+    <div class="row">
+      <button class="btn" value="cancel">닫기</button>
+      <button class="btn btn-primary" type="button" id="make">링크 만들기</button>
+    </div>
+    <div class="made" id="made" hidden>
+      <label for="link">만든 링크</label>
+      <input type="text" id="link" readonly>
+      <div class="row">
+        <button class="btn" type="button" id="copy">링크 복사</button>
+        <button class="btn btn-primary" type="button" id="send" hidden>보내기</button>
+      </div>
+      <p>24시간 동안 열려요. 받는 사람은 앱을 깔지 않아도 돼요.</p>
+    </div>
+    <p class="status" id="share-status" role="status"></p>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

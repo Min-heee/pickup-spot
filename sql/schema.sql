@@ -108,3 +108,17 @@ create table if not exists road_links (
   length_m    real
 );
 create index if not exists road_links_geom_idx on road_links using gist (geom);
+
+-- 공유 링크 (4단계). 고른 만남 지점만 담고, 내 위치나 상대 위치는 담지 않아요 (설계서 2장 원칙 4).
+-- 24시간 뒤 만료되고, 만료된 링크는 새 링크를 만들 때 지워요.
+create table if not exists shares (
+  id          text primary key,                    -- 링크 주소에 들어가는 무작위 글자 8개
+  mode        text not null check (mode in ('person_first', 'car_first')),
+  place_name  text check (char_length(place_name) <= 40),  -- 사용자가 적은 만날 곳 이름 (없어도 돼요)
+  spot_name   text not null,                       -- 서버가 DB에서 찾은 이름 (길 이름 / 주차장 이름)
+  spot_detail text,
+  geom        geography(Point, 4326) not null,     -- 만남 지점
+  created_at  timestamptz not null default now(),
+  expires_at  timestamptz not null
+);
+create index if not exists shares_expires_idx on shares (expires_at);

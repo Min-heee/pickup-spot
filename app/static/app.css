@@ -1,0 +1,69 @@
+/* 픽업스팟 화면 공통 스타일.
+   색은 우리나라 도로에서 가져왔어요: 도로 안내표지 파랑, 중앙선 노랑, 아스팔트 회색.
+   웹폰트를 쓰지 않아요. 역 앞에서 데이터가 느려도 글자가 바로 떠야 해서 기기 글꼴을 써요. */
+:root {
+  --asphalt: #353a40;   /* 글자·기본 */
+  --asphalt-2: #5d646c; /* 보조 글자 */
+  --curb: #d7dbe0;      /* 선 */
+  --fog: #eef0f2;       /* 바탕 */
+  --paper: #ffffff;
+  --sign: #1b4f9c;      /* 도로 안내표지 파랑: 주요 버튼, 주차장 */
+  --go: #0e7d44;        /* 추천 길가 */
+  --yellow: #f2b705;    /* 중앙선 노랑: 경고 */
+  --yellow-ink: #6b4f00;
+  --hazard: #d63c2f;    /* 피할 곳 */
+  --radius: 10px;
+  --sheet-radius: 18px;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  color: var(--asphalt); background: var(--fog);
+  font-size: 15px; line-height: 1.5; -webkit-text-size-adjust: 100%;
+  font-variant-numeric: tabular-nums;
+}
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 버튼 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px; padding: 0 16px; border-radius: var(--radius);
+  border: 1.5px solid var(--curb); background: var(--paper); font-weight: 700;
+  text-decoration: none; color: var(--asphalt);
+}
+.btn-primary { background: var(--sign); border-color: var(--sign); color: #fff; }
+.btn-block { width: 100%; }
+
+/* 지도 위 표시 */
+.pin-meet {
+  border-radius: 50%; background: var(--paper); border: 5px solid var(--asphalt);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+}
+.pin-spot {
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; color: #fff; font-weight: 800; font-size: 15px; line-height: 1;
+  border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .3), 0 2px 6px rgba(0, 0, 0, .3);
+}
+.pin-spot.roadside { background: var(--go); }
+.pin-spot.parking { background: var(--sign); }
+.pin-spot.selected { outline: 3px solid var(--yellow); outline-offset: 1px; }
+
+/* 경고 */
+.warn {
+  display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; padding: 8px 10px;
+  border-radius: 8px; background: #fff7da; color: var(--yellow-ink); font-size: 13px; line-height: 1.45;
+}
+.warn::before {
+  content: ""; flex: none; width: 4px; align-self: stretch; border-radius: 2px;
+  background: repeating-linear-gradient(var(--yellow) 0 6px, transparent 6px 10px); /* 노란 점선 = 조심 */
+}
+.notice { color: var(--asphalt-2); font-size: 12.5px; line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

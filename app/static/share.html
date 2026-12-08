@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b4f9c">
+<!-- 공유 링크는 검색에 나오지 않게, 다른 사이트로 넘어갈 때 링크 주소를 넘기지 않게 해요 -->
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>픽업스팟 · 만날 곳</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  body { background: var(--paper); }
+  main { max-width: 520px; margin: 0 auto; padding: calc(14px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom)); }
+
+  /* 도로 안내표지처럼: 파란 판 + 안쪽 흰 테두리 */
+  .sign {
+    margin: 0; padding: 18px 20px 16px; border-radius: 12px; background: var(--sign); color: #fff;
+    box-shadow: inset 0 0 0 4px var(--sign), inset 0 0 0 6px #fff;
+  }
+  .sign h1 { margin: 0; font-size: 28px; line-height: 1.25; font-weight: 800; letter-spacing: -0.02em; }
+  .sign p { margin: 6px 0 0; font-size: 15px; opacity: .92; }
+  .sign.gone { background: var(--asphalt); box-shadow: inset 0 0 0 4px var(--asphalt), inset 0 0 0 6px #fff; }
+
+  #map { height: 46vh; min-height: 260px; margin: 12px 0 0; border-radius: 12px; }
+  .spot { margin: 16px 2px 0; }
+  .spot h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 800; }
+  .spot .detail { margin: 2px 0 0; color: var(--asphalt-2); }
+  .spot .sub { margin: 10px 0 0; }
+  .actions { display: grid; gap: 8px; margin: 16px 0 0; }
+  .actions .btn { min-height: 50px; font-size: 16px; }
+  .until { margin: 14px 2px 0; color: var(--asphalt-2); font-size: 13.5px; }
+  .notice { margin: 6px 2px 0; }
+  .home { display: inline-block; margin: 18px 2px 0; color: var(--sign); font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <section class="sign" id="sign" aria-live="polite"><h1>불러오는 중이에요</h1></section>
+  <div id="body" hidden>
+    <div id="map" role="img" aria-label="만날 곳 지도"></div>
+    <div class="spot">
+      <h2 id="spot-name"></h2>
+      <p class="detail" id="spot-detail"></p>
+      <p class="sub" id="subline"></p>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" id="route" rel="noopener">카카오맵으로 길찾기</a>
+      <a class="btn" id="kmap" rel="noopener">카카오맵에서 보기</a>
+    </div>
+    <p class="until" id="until"></p>
+    <p class="notice" id="notice"></p>
+  </div>
+  <a class="home" href="/">나도 만날 곳 찾기</a>
+</main>
+<script>
+"use strict";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sign = document.getElementById("sign");
+const id = location.pathname.split("/").pop();
+
+function showError(title, text) {
+  sign.className = "sign gone";
+  sign.innerHTML = `<h1>${esc(title)}</h1><p>${esc(text)}</p>`;
+}
+
+(async () => {
+  let r, d;
+  try {
+    r = await fetch(`/api/shares/${encodeURIComponent(id)}`);
+    d = await r.json();
+  } catch {
+    showError("열지 못했어요", "인터넷 연결을 확인하고 다시 열어 주세요.");
+    return;
+  }
+  if (r.status === 410) return showError("만료된 링크예요", "공유 링크는 24시간 동안만 열려요. 보낸 사람에게 새 링크를 받아 주세요.");
+  if (!r.ok) return showError("없는 링크예요", "주소가 잘렸는지 확인해 주세요.");
+
+  sign.innerHTML = `<h1>${esc(d.headline)}</h1>${d.place_name ? `<p>${esc(d.place_name)} 근처</p>` : ""}`;
+  document.getElementById("spot-name").textContent = d.spot.name;
+  document.getElementById("spot-detail").textContent = d.spot.detail || "";
+  document.getElementById("subline").textContent = d.subline;
+  document.getElementById("route").href = d.kakao.route;
+  document.getElementById("kmap").href = d.kakao.map;
+  const until = new Date(d.expires_at).toLocaleString("ko-KR", {
+    month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Seoul",
+  });
+  document.getElementById("until").textContent = `이 링크는 ${until}까지 열려요.`;
+  document.getElementById("notice").textContent = d.notice;
+  document.getElementById("body").hidden = false;
+
+  const at = [d.spot.lat, d.spot.lng];
+  const map = L.map("map", { zoomControl: false }).setView(at, 17);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(map);
+  const kind = d.mode === "car_first" ? "parking" : "roadside";
+  L.marker(at, {
+    icon: L.divIcon({ className: "", html: `<div class="pin-spot ${kind}" style="width:34px;height:34px">${kind === "parking" ? "P" : "여기"}</div>`, iconSize: [34, 34] }),
+    title: d.spot.name,
+  }).addTo(map);
+})();
+</script>
+</body>
+</html>

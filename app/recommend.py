@@ -140,15 +140,27 @@ def walk_minutes(dist_m: float) -> int:
     return max(1, math.ceil(dist_m * WALK_DETOUR / WALK_M_PER_MIN))
 
 
-def reason(c: Candidate) -> str:
-    """추천 이유 한 줄."""
+def spot_name(c: Candidate) -> str:
+    """예: "강남대로61길 남쪽 길가"."""
     road = c.road_name or "이름 없는 길"
     side = curb_side(c.heading)
-    where = f"{road} {side}쪽 길가" if side else f"{road} 길가"
-    parts = [f"{where}(편도 {c.lanes}차로)예요."]
-    if c.near:
-        kind, (d, _) = min(c.near.items(), key=lambda kv: kv[1][0])
-        parts.append(f"가장 가까운 피할 곳({KIND_LABELS.get(kind, kind)})까지 {d:.0f}m예요.")
+    return f"{road} {side}쪽 길가" if side else f"{road} 길가"
+
+
+def nearest_hazard(c: Candidate) -> dict | None:
+    """가장 가까운 피할 곳 (어린이보호구역 빼고, 150m 안)."""
+    if not c.near:
+        return None
+    kind, (d, _) = min(c.near.items(), key=lambda kv: kv[1][0])
+    return {"kind": kind, "label": KIND_LABELS.get(kind, kind), "distance_m": round(d)}
+
+
+def reason(c: Candidate) -> str:
+    """추천 이유 한 줄."""
+    parts = [f"{spot_name(c)}(편도 {c.lanes}차로)예요."]
+    near = nearest_hazard(c)
+    if near:
+        parts.append(f"가장 가까운 피할 곳({near['label']})까지 {near['distance_m']}m예요.")
     else:
         parts.append(f"{LOOKUP_M}m 안에 피할 곳이 없어요.")
     parts.append(f"만날 곳에서 걸어서 약 {walk_minutes(c.dist_m)}분이에요.")
@@ -170,14 +182,18 @@ def warnings(c: Candidate) -> list[str]:
 def _spot(rank: int, c: Candidate) -> dict:
     return {
         "rank": rank,
+        "kind": "roadside",
         "lat": round(c.lat, 7),
         "lng": round(c.lng, 7),
+        "name": spot_name(c),
         "road_name": c.road_name,
         "lanes": c.lanes,
         "side": curb_side(c.heading),
+        "heading": None if c.heading is None else round(c.heading),  # 차가 가는 방향 (북 = 0도). 화면의 길 그림에 써요
         "distance_m": round(c.dist_m),
         "walk_min": walk_minutes(c.dist_m),
         "score": score(c),
+        "nearest_hazard": nearest_hazard(c),
         "reason": reason(c),
         "warnings": warnings(c),
         "link_id": c.link_id,

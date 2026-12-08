@@ -2,16 +2,20 @@
 
 import json
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.coverage import KIND_LABELS, MESSAGES, REQUIRED_KINDS, reliability
 from app.db import connect
 from app.geo import parse_bbox
+from app.parking import KST, load_lots, now_kst, recommend_parking
 from app.recommend import load_candidates, recommend
+from app.shares import ShareIn, SpotNotFound, create_share, get_share
 from pipeline.clean import INCHEON_OLD_SIGUNGU, normalize_sido, sigungu_key
 
 app = FastAPI(
@@ -173,25 +177,39 @@ def get_recommend(
     lng: float = Query(..., ge=124, le=132, description="만날 곳 경도", examples=[127.0276]),
     mode: str = Query("person_first", pattern="^(person_first|car_first)$",
                       description="person_first = 사람이 먼저 기다려요, car_first = 차가 먼저 기다려요"),
+    at: datetime | None = Query(None, description="기준 시각 (ISO 8601). 없으면 지금 한국 시각. 주차장 운영 시간에 써요",
+                                examples=["2027-03-02T19:30:00+09:00"]),
 ) -> dict:
-    """만날 곳 주변에서 차가 잠깐 서서 태울 수 있는 길가 1~3곳을 이유와 함께 추천해요."""
-    if mode == "car_first":
-        raise HTTPException(status_code=501, detail="'차가 먼저' 모드(주차장 추천)는 4단계에서 만들어요")
+    """만날 곳 주변에서 태울 곳을 이유와 함께 추천해요.
+
+    - person_first: 사람이 먼저 기다려요 → 차가 잠깐 서서 태울 수 있는 길가 1~3곳
+    - car_first: 차가 먼저 기다려요 → 지금 운영 중인 가까운 주차장 1~3곳
+    """
     try:
         with connect() as conn:
-            cands = load_candidates(conn, lat, lng)
+            if mode == "car_first":
+                lots = load_lots(conn, lat, lng)
+            else:
+                cands = load_candidates(conn, lat, lng)
             area_row = conn.execute(AREA_OF_POINT_SQL, (lng, lat)).fetchone()
             area = _area_report(conn, *area_row) if area_row else None
     except psycopg.OperationalError as e:
         raise _db_unavailable(e) from e
 
+    if mode == "car_first":
+        when = now_kst() if at is None else (at.replace(tzinfo=KST) if at.tzinfo is None else at)
+        result = recommend_parking(lots, when)
+    else:
+        result = recommend(cands)
     if area is not None:
-        area.pop("datasets")  # 추천 화면엔 신뢰도와 빠진 데이터만 있으면 돼요
+        datasets = area.pop("datasets")  # 추천 화면엔 신뢰도와 빠진 데이터만 있으면 돼요
+        if mode == "car_first":
+            area["parking_lots"] = next((d["count"] for d in datasets if d["kind"] == "parking_lot"), 0)
     return {
         "mode": mode,
         "meeting_point": {"lat": lat, "lng": lng},
         "area": area,
-        **recommend(cands),
+        **result,
         "notice": NOTICE,
     }
 
@@ -267,7 +285,52 @@ def debug_roads(bbox: str) -> dict:
     return {"type": "FeatureCollection", "truncated": len(rows) > MAX_FEATURES, "features": features}
 
 
-DEBUG_MAP = Path(__file__).parent / "static" / "debug_map.html"
+@app.post("/api/shares", status_code=201)
+def post_share(req: ShareIn) -> dict:
+    """추천 지점 하나를 공유 링크로 만들어요 (24시간 뒤 만료)."""
+    try:
+        with connect() as conn:
+            return create_share(conn, req)
+    except SpotNotFound as e:
+        raise HTTPException(status_code=422, detail=f"공유할 지점을 찾지 못했어요: {e}") from e
+    except ValueError as e:  # 만날 곳 이름이 너무 길 때
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+
+
+@app.get("/api/shares/{share_id}")
+def read_share(share_id: str) -> dict:
+    """공유 링크 내용. 없으면 404, 24시간이 지났으면 410."""
+    try:
+        with connect() as conn:
+            share = get_share(conn, share_id)
+    except psycopg.OperationalError as e:
+        raise _db_unavailable(e) from e
+    if share is None:
+        raise HTTPException(status_code=404, detail="없는 링크예요. 주소를 다시 확인해 주세요")
+    if share == "expired":
+        raise HTTPException(status_code=410, detail="만료된 링크예요. 공유 링크는 24시간 동안만 열려요")
+    return {**share, "notice": NOTICE}
+
+
+STATIC = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC), name="static")  # 화면용 CSS·JS
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def home() -> str:
+    """휴대폰 화면: 지도에서 만날 곳을 누르면 추천하고 공유해요."""
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/s/{share_id}", response_class=HTMLResponse, include_in_schema=False)
+def share_page(share_id: str) -> str:
+    """링크를 받은 사람이 여는 화면 (앱 설치 없이 지도 + 카카오맵 길찾기)."""
+    return (STATIC / "share.html").read_text(encoding="utf-8")
+
+
+DEBUG_MAP = STATIC / "debug_map.html"
 
 
 @app.get("/debug/map", response_class=HTMLResponse, include_in_schema=False)
